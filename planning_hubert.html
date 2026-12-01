@@ -615,9 +615,11 @@ col.col-btn{width:20px}
     <div id="cpanEx">
       <div class="mf">
         <label>Sélectionner</label>
+        <input id="chSearch" placeholder="🔍 Rechercher un chantier..." autocomplete="off" style="margin-bottom:5px">
         <select id="chSel" size="7" style="width:100%;height:180px"></select>
       </div>
       <button type="button" class="cfgbtn s" id="chEditDates">📅 Modifier les dates du chantier sélectionné</button>
+      <button type="button" class="cfgbtn d" id="chDelete">🗑 Supprimer définitivement de la liste</button>
     </div>
     <div id="cpanNew" style="display:none">
       <div class="mf"><label>Nom</label><input id="chNom" placeholder="Ex: Dupont — façade"></div>
@@ -796,6 +798,7 @@ function fbConnect(){
       const keepW=G.workers&&G.workers.length?G.workers:null;
       Object.assign(G,rem);
       G.visRule=rem.visRule; // la migration se refait si la base en ligne ne l'a pas encore
+      G.weekLock=rem.weekLock||{};G.absLock=rem.absLock||{}; // verrous recalculés sur les données en ligne
       if(keepW&&(!G.workers||!G.workers.length))G.workers=keepW;
       if(!G.absences)G.absences=[];
       if(!G.commandes)G.commandes=[];
@@ -806,8 +809,10 @@ function fbConnect(){
       if(!G.chantiersMeta)G.chantiersMeta={};
       if(G.showWE===undefined)G.showWE=false;
       try{localStorage.setItem('hub7',JSON.stringify(G));}catch(e){}
-      const m1=migrateVisRule(),m2=migrateCmds();
-      if(m1||m2)save();
+      if(!G.weekLock)G.weekLock={};
+      if(!G.absLock)G.absLock={};
+      const m1=migrateVisRule(),m2=migrateCmds(),m3=lockPastWeeks();
+      if(m1||m2||m3)save();
       render();dot('ok');
     },e=>{dot('err');console.warn(e);});
     dot('ok');
@@ -878,7 +883,7 @@ let G={
 
 // Historique annulation
 const _hist=[];
-function pushHist(){_hist.push(JSON.stringify({planning:G.planning,visits:G.visits,absences:G.absences,chantiers:G.chantiers,chantiersDone:G.chantiersDone,shownChantiers:G.shownChantiers,hiddenChantiers:G.hiddenChantiers}));if(_hist.length>25)_hist.shift();}
+function pushHist(){_hist.push(JSON.stringify({planning:G.planning,visits:G.visits,absences:G.absences,chantiers:G.chantiers,chantiersDone:G.chantiersDone,shownChantiers:G.shownChantiers,hiddenChantiers:G.hiddenChantiers,weekLock:G.weekLock,absLock:G.absLock,chantierArchive:G.chantierArchive,chantiersMeta:G.chantiersMeta}));if(_hist.length>25)_hist.shift();}
 function undo(){if(!_hist.length){toast('Rien à annuler','err');return;}const s=JSON.parse(_hist.pop());Object.assign(G,s);save();render();toast('Annulation ✓','ok');}
 document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='z'){e.preventDefault();undo();}});
 
@@ -944,10 +949,14 @@ function wType(n){return(G.workers.find(w=>w.n===n)||{}).t||'w';}
 function getCSSColor(cls){const m={c0:'#3b82f6',c1:'#10b981',c2:'#06b6d4',c3:'#8b5cf6',c4:'#f59e0b',c5:'#ef4444',c6:'#ec4899',c7:'#14b8a6',c8:'#f97316',c9:'#6366f1',cs0:'#f59e0b',cs1:'#f97316',cs2:'#ef4444',cs3:'#eab308',ct0:'#a78bfa',ct1:'#f472b6',ct2:'#2dd4bf'};return m[cls]||'#3b82f6';}
 
 // Blocs absences pour une semaine
-function syncAbsencesToBlks(){
+function syncAbsencesToBlks(off=G.off,force=false){
+  const wk=wkey(off);
+  // Semaine passée déjà figée : on n'y touche plus automatiquement
+  if(off<0&&!force&&(G.absLock||{})[wk])return;
+  if(off<0){if(!G.absLock)G.absLock={};G.absLock[wk]=1;}
   if(!G.absences||!G.absences.length)return;
   const SPMAP={cfa:'_cfa',cp:'_cp',abs:'_abs'};
-  const wk=wkey();const dd=wkDates();
+  const dd=wkDates(off);
   if(!G.planning[wk])G.planning[wk]={};
   G.planning[wk]['_cfa']=[];G.planning[wk]['_cp']=[];G.planning[wk]['_abs']=[];
   G.absences.forEach(a=>{
@@ -1019,8 +1028,9 @@ function prvDay(iso){const d=new Date(iso+'T12:00:00');d.setDate(d.getDate()-1);
 // ou dans sa période prévue (date de début → date de fin saisies à la création).
 // Plus aucun affichage "par défaut" sur toutes les semaines.
 function hasBlksIn(ch,wk){return(((G.planning||{})[wk]||{})[ch]||[]).length>0;}
-function isChHidden(ch,off=G.off){
+function isChHidden(ch,off=G.off,ignoreLock=false){
   const wk=wkey(off);
+  if(off<0&&!ignoreLock){const lk=getLock(wk);if(lk)return!lk.includes(ch);}
   if(((G.hiddenChantiers||{})[wk]||[]).includes(ch))return true;
   if(((G.shownChantiers||{})[wk]||[]).includes(ch))return false;
   if(hasBlksIn(ch,wk))return false;
@@ -1033,6 +1043,40 @@ function isChHidden(ch,off=G.off){
     return(mF<wS||mD>wE);
   }
   return true;
+}
+// ── Semaines passées figées ──────────────────────────
+// Chaque semaine passée garde la liste de chantiers qu'elle affichait.
+// Seules les actions manuelles (ajout, ✕, Copier S-1) la modifient.
+function weekChantiers(off=G.off){
+  if(off<0){const lk=getLock(wkey(off));if(lk){
+    const ord=[...G.chantiers.filter(c=>lk.includes(c)),...lk.filter(c=>!G.chantiers.includes(c))];
+    return ord;}}
+  return G.chantiers.filter(ch=>!isChHidden(ch,off));
+}
+function getLock(wk){const v=(G.weekLock||{})[wk];if(typeof v!=='string')return null;try{return JSON.parse(v);}catch(e){return null;}}
+function setLock(wk,list){if(!G.weekLock)G.weekLock={};G.weekLock[wk]=JSON.stringify(list);}
+function lockEdit(ch,add){
+  if(G.off>=0)return;
+  const wk=wkey();const lk=getLock(wk);if(!lk)return;
+  const n=lk.filter(x=>x!==ch);if(add)n.push(ch);setLock(wk,n);
+}
+function lockPastWeeks(){
+  let changed=false;
+  for(let o=-1;o>=-104;o--){
+    const wk=wkey(o);
+    if(!getLock(wk)){setLock(wk,(G.chantiers||[]).filter(ch=>!isChHidden(ch,o,true)));changed=true;}
+    if(!(G.absLock||{})[wk]){syncAbsencesToBlks(o);changed=true;}
+  }
+  return changed;
+}
+// Absences saisies à la main : on met à jour les semaines passées concernées
+function refreshPastAbs(deb,fin){
+  const d0=new Date(deb+'T00:00:00'),d1=new Date(fin+'T23:59:59');
+  for(let o=-1;o>=-104;o--){
+    const dd=wkDates(o),a=new Date(dd[0]),b=new Date(dd[6]);a.setHours(0,0,0,0);b.setHours(23,59,59,999);
+    if(d1<a||d0>b)continue;
+    syncAbsencesToBlks(o,true);
+  }
 }
 // Migration unique : la semaine en cours garde exactement les chantiers
 // qu'elle affichait avec l'ancienne règle (rien ne disparaît aujourd'hui).
@@ -1087,6 +1131,7 @@ function showChThisWeek(ch){
   if(!G.shownChantiers[wk].includes(ch))G.shownChantiers[wk].push(ch);
   if(G.hiddenChantiers&&G.hiddenChantiers[wk])
     G.hiddenChantiers[wk]=G.hiddenChantiers[wk].filter(x=>x!==ch);
+  lockEdit(ch,true);
 }
 function hideChThisWeek(ch){
   pushHist();
@@ -1097,6 +1142,7 @@ function hideChThisWeek(ch){
   if(G.shownChantiers&&G.shownChantiers[wk])
     G.shownChantiers[wk]=G.shownChantiers[wk].filter(x=>x!==ch);
   if(G.planning[wk])delete G.planning[wk][ch];
+  lockEdit(ch,false);
   save();render();
 }
 
@@ -1171,7 +1217,7 @@ function renderGrid(){
   const feries=joursFeries(dd[0].getFullYear());
   const nDays=G.showWE?7:5;
 
-  G.chantiers.filter(ch=>!isChHidden(ch)).forEach(ch=>{
+  weekChantiers().forEach(ch=>{
     addChRow(tb,ch,dd,feries,nDays,false,'','');
     addSpacerRow(tb,false,nDays);
   });
@@ -1290,7 +1336,7 @@ function renderWPanel(){
   const l=document.getElementById('wlist');l.innerHTML='';
   // Compter jours distincts sur chantiers (pas CFA/CP/ABS)
   const cnt={};G.workers.forEach(w=>cnt[w.n]=new Set());
-  G.chantiers.forEach(ch=>blks(ch).forEach(b=>{
+  weekChantiers().forEach(ch=>blks(ch).forEach(b=>{
     if(cnt[b.w]===undefined)return;
     for(let s=b.s;s<b.s+b.sp;s++)cnt[b.w].add(Math.floor(s/2));
   }));
@@ -1346,7 +1392,7 @@ function placeAllTags(){
     const h=max<=0?CH:TAG_GAP+max*(TAG_H+TAG_GAP);
     document.querySelectorAll(`.ptable td[data-ch="${CSS.escape(ch)}"]`).forEach(td=>{td.style.height=Math.max(h,CH)+'px';});
   }
-  G.chantiers.filter(ch=>!isChHidden(ch)).forEach(setRowH);
+  weekChantiers().forEach(setRowH);
   ['_cfa','_cp','_abs'].forEach(setRowH);
 
   // Étape 2 : placer les tags après repaint
@@ -1374,7 +1420,7 @@ function placeAllTags(){
         }
       }
     }
-    G.chantiers.filter(ch=>!isChHidden(ch)).forEach(placeCh);
+    weekChantiers().forEach(placeCh);
     ['_cfa','_cp','_abs'].forEach(placeCh);
   });
 }
@@ -1457,10 +1503,17 @@ function ctab(t){
   document.getElementById('ctabNew').classList.toggle('on',!isEx);
   document.getElementById('mChOk').textContent=isEx?'Ajouter à cette semaine':'Créer le chantier';
 }
-function openChModal(){
+const normTxt=t=>String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+function allChantiersList(){
+  return[...G.chantiers,...(G.chantierArchive||[]),...(G.chantiersDone||[])]
+    .filter((x,i,a)=>a.indexOf(x)===i)
+    .sort((a,b)=>a.localeCompare(b,'fr',{sensitivity:'base'}));
+}
+function fillChSel(){
   const sel=document.getElementById('chSel');sel.innerHTML='';
-  const tous=[...G.chantiers,...(G.chantierArchive||[]),...(G.chantiersDone||[])]
-    .filter((x,i,a)=>a.indexOf(x)===i);
+  const q=normTxt(document.getElementById('chSearch').value.trim());
+  const tous=allChantiersList().filter(n=>!q||normTxt(n).includes(q));
+  if(!tous.length){const o=document.createElement('option');o.disabled=true;o.textContent='Aucun chantier trouvé';sel.appendChild(o);return;}
   tous.forEach(n=>{
     const o=document.createElement('option');o.value=n;
     const vis=G.chantiers.includes(n)&&!isChHidden(n);
@@ -1468,7 +1521,12 @@ function openChModal(){
     if(vis)o.style.color='var(--acc)';
     sel.appendChild(o);
   });
-  ctab(tous.length?'ex':'new');
+  if(tous.length===1)sel.value=tous[0];
+}
+function openChModal(){
+  document.getElementById('chSearch').value='';
+  fillChSel();
+  ctab(allChantiersList().length?'ex':'new');
   document.getElementById('chNom').value='';
   document.getElementById('chFin').value='';
   document.getElementById('chDeb').value=isoDate(wkDates()[0]);
@@ -1477,6 +1535,26 @@ function openChModal(){
   document.getElementById('mCh').classList.remove('off');
 }
 document.getElementById('bAddC').addEventListener('click',openChModal);
+document.getElementById('chSearch').addEventListener('input',fillChSel);
+document.getElementById('chSearch').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();const s=document.getElementById('chSel');if(!s.value&&s.options.length&&!s.options[0].disabled)s.value=s.options[0].value;}});
+document.getElementById('chDelete').addEventListener('click',()=>{
+  const nom=document.getElementById('chSel').value;
+  if(!nom){toast('Sélectionne un chantier','err');return;}
+  if(!confirm(`Supprimer définitivement "${nom}" de la liste ?\n\nIl disparaît de la semaine en cours et des semaines à venir.\nLes semaines passées ne sont pas modifiées.`))return;
+  pushHist();
+  G.chantiers=G.chantiers.filter(x=>x!==nom);
+  G.chantierArchive=(G.chantierArchive||[]).filter(x=>x!==nom);
+  G.chantiersDone=(G.chantiersDone||[]).filter(x=>x!==nom);
+  if(G.chantiersMeta)delete G.chantiersMeta[nom];
+  for(let o=0;o<=104;o++){
+    const k=wkey(o);
+    if(G.shownChantiers&&G.shownChantiers[k])G.shownChantiers[k]=G.shownChantiers[k].filter(x=>x!==nom);
+    if(G.hiddenChantiers&&G.hiddenChantiers[k])G.hiddenChantiers[k]=G.hiddenChantiers[k].filter(x=>x!==nom);
+    if(G.planning[k])delete G.planning[k][nom];
+    if(G.visits&&G.visits[k])delete G.visits[k][nom];
+  }
+  save();fillChSel();render();toast(`"${nom}" supprimé de la liste`,'ok');
+});
 document.getElementById('chEditDates').addEventListener('click',()=>{
   const nom=document.getElementById('chSel').value;
   if(!nom){toast('Sélectionne un chantier','err');return;}
@@ -1530,7 +1608,7 @@ document.getElementById('mChOk').addEventListener('click',()=>{
     // Chantier déjà connu : on recale ses semaines sur les nouvelles dates
     const dS=new Date(deb);dS.setHours(0,0,0,0);const dF=new Date(fin);dF.setHours(23,59,59,999);
     const inRange=off=>{const dd=wkDates(off),a=new Date(dd[0]),b=new Date(dd[6]);a.setHours(0,0,0,0);b.setHours(23,59,59,999);return!(dF<a||dS>b);};
-    for(let o=-104;o<=104;o++){
+    for(let o=0;o<=104;o++){
       const k=wkey(o),inR=inRange(o);
       if(!inR&&G.shownChantiers&&G.shownChantiers[k]&&!hasBlksIn(nom,k))
         G.shownChantiers[k]=G.shownChantiers[k].filter(x=>x!==nom);
@@ -1572,7 +1650,7 @@ function renderAbsList(){
     r.innerHTML=`<span class="abt" style="background:${tc.bg};color:${tc.fg}">${tc.lb}</span><span class="abw">${a.n}</span><span class="abd">${f(a.deb)} → ${f(a.fin)}</span><button class="abx" data-id="${a.id}">✕</button>`;
     l.appendChild(r);
   });
-  l.querySelectorAll('.abx').forEach(b=>b.addEventListener('click',()=>{pushHist();G.absences=G.absences.filter(a=>a.id!==b.dataset.id);save();renderAbsList();render();}));
+  l.querySelectorAll('.abx').forEach(b=>b.addEventListener('click',()=>{pushHist();const ab=G.absences.find(a=>a.id===b.dataset.id);G.absences=G.absences.filter(a=>a.id!==b.dataset.id);if(ab)refreshPastAbs(ab.deb,ab.fin);save();renderAbsList();render();}));
 }
 document.getElementById('bAbsAdd').addEventListener('click',()=>{
   pushHist();
@@ -1582,6 +1660,7 @@ document.getElementById('bAbsAdd').addEventListener('click',()=>{
   if(fin<deb){toast('La fin doit être ≥ au début','err');return;}
   if(!G.absences)G.absences=[];
   G.absences.push({id:'a'+Date.now(),n:wn,type:_at,deb,fin});
+  refreshPastAbs(deb,fin);
   save();renderAbsList();render();toast(`Période ajoutée pour ${wn}`,'ok');
 });
 document.getElementById('bAbsClose').addEventListener('click',()=>document.getElementById('mAbs').classList.add('off'));
@@ -1660,12 +1739,13 @@ document.getElementById('bCopy').addEventListener('click',()=>{
     if(filtered.length)G.planning[curKey][ch]=filtered;
   }
   // Reprendre TOUS les chantiers affichés en S-1 (à retirer ensuite avec ✕ s'ils sont terminés)
-  const prevVisible=G.chantiers.filter(ch=>!isChHidden(ch,G.off-1));
+  const prevVisible=weekChantiers(G.off-1).filter(ch=>G.chantiers.includes(ch));
   if(!G.shownChantiers)G.shownChantiers={};
   const curShown=G.shownChantiers[curKey]||[];
   G.shownChantiers[curKey]=[...new Set([...curShown,...prevVisible])];
   if(!G.hiddenChantiers)G.hiddenChantiers={};
   G.hiddenChantiers[curKey]=(G.hiddenChantiers[curKey]||[]).filter(ch=>!prevVisible.includes(ch));
+  prevVisible.forEach(ch=>lockEdit(ch,true));
   save();render();toast('Semaine copiée — visites à blanc ✓','ok');
 });
 document.getElementById('bPrint').addEventListener('click',()=>{
@@ -1681,7 +1761,7 @@ document.getElementById('bPrint').addEventListener('click',()=>{
       }
     });
   }
-  G.chantiers.filter(ch=>!isChHidden(ch)).forEach(injectCh);
+  weekChantiers().forEach(injectCh);
   ['_cfa','_cp','_abs'].forEach(injectCh);
   window.print();
   injected.forEach(el=>el.remove());
@@ -1933,6 +2013,9 @@ if(!G.chantiersMeta)G.chantiersMeta={};
 if(G.showWE===undefined)G.showWE=false;
 if(!G.cfg)G.cfg={logo:''};
 migrateVisRule();migrateCmds();
+if(!G.weekLock)G.weekLock={};
+if(!G.absLock)G.absLock={};
+lockPastWeeks();
 applyLogo();rCW();render();
 setTimeout(fbInit,300);
 </script>
