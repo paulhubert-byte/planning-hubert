@@ -796,7 +796,9 @@ function fbConnect(){
       const raw=snap.val();if(!raw){dot('ok');return;}
       const rem=fbDec(raw);
       const keepW=G.workers&&G.workers.length?G.workers:null;
+      const keepOff=G.off;
       Object.assign(G,rem);
+      G.off=keepOff; // chaque appareil garde sa propre semaine affichée
       G.visRule=rem.visRule; // la migration se refait si la base en ligne ne l'a pas encore
       G.weekLock=rem.weekLock||{};G.absLock=rem.absLock||{}; // verrous recalculés sur les données en ligne
       if(keepW&&(!G.workers||!G.workers.length))G.workers=keepW;
@@ -839,6 +841,7 @@ const WCOLS=['c0','c1','c2','c3','c4','c5','c6','c7','c8','c9'];
 const STCOLS=['cs0','cs1','cs2','cs3'];
 const TCOLS=['ct0','ct1','ct2'];
 let CW=88,CH=26,NOM=115;
+function baseCH(){const v=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--CH'));return v>1?v:28;}
 function rCW(){
   // Lire la vraie largeur pixel d'une cellule col-hj (getBoundingClientRect est fiable)
   const cell=document.querySelector('col.col-hj');
@@ -852,7 +855,7 @@ function rCW(){
   }
   // CH : hauteur d'une cellule
   const tdh=document.querySelector('.ptable td[data-s]');
-  if(tdh){const h=tdh.getBoundingClientRect().height;if(h>1)CH=h;}
+  CH=baseCH();
   // NOM : largeur colonne nom
   const tdnom=document.querySelector('.ptable td.chtit');
   if(tdnom){const w=tdnom.getBoundingClientRect().width;if(w>1)NOM=w;}
@@ -1378,7 +1381,7 @@ function placeAllTags(){
   const refCell=document.querySelector('.ptable td[data-s="0"]');
   if(refCell){const w=refCell.getBoundingClientRect().width;if(w>1)CW=w;}
   const refCellH=document.querySelector('.ptable td[data-s]');
-  if(refCellH){const h=refCellH.getBoundingClientRect().height;if(h>1)CH=h;}
+  CH=baseCH();
 
   const TAG_H=CH-4;
   const TAG_GAP=2;
@@ -1489,7 +1492,7 @@ function dropOnCell(x,y){
 }
 function endPD(){DG.active=false;ghst.style.display='none';document.querySelectorAll('.dov').forEach(t=>t.classList.remove('dov'));}
 // Scroll au drag
-document.getElementById('gw').addEventListener('scroll',()=>requestAnimationFrame(placeAllTags),{passive:true});
+// (plus de recalcul au défilement : il provoquait l'effet de zoom)
 window.addEventListener('resize',()=>{rCW();render();});
 
 // ═══════════════════════════════════════════════════════
@@ -2012,6 +2015,14 @@ if(!G.chantiersDone)G.chantiersDone=[];
 if(!G.chantiersMeta)G.chantiersMeta={};
 if(G.showWE===undefined)G.showWE=false;
 if(!G.cfg)G.cfg={logo:''};
+G.off=0; // ouverture toujours sur la semaine actuelle
+// Retour sur l'appli (iPhone/iPad, onglet resté ouvert) après plus de 10 min : semaine actuelle
+let _hiddenAt=0;
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){_hiddenAt=Date.now();return;}
+  if(_hiddenAt&&Date.now()-_hiddenAt>10*60*1000&&G.off!==0){G.off=0;render();}
+});
+window.addEventListener('pageshow',e=>{if(e.persisted&&G.off!==0){G.off=0;render();}});
 migrateVisRule();migrateCmds();
 if(!G.weekLock)G.weekLock={};
 if(!G.absLock)G.absLock={};
