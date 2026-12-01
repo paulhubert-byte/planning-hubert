@@ -617,6 +617,7 @@ col.col-btn{width:20px}
         <label>Sélectionner</label>
         <select id="chSel" size="7" style="width:100%;height:180px"></select>
       </div>
+      <button type="button" class="cfgbtn s" id="chEditDates">📅 Modifier les dates du chantier sélectionné</button>
     </div>
     <div id="cpanNew" style="display:none">
       <div class="mf"><label>Nom</label><input id="chNom" placeholder="Ex: Dupont — façade"></div>
@@ -1476,6 +1477,17 @@ function openChModal(){
   document.getElementById('mCh').classList.remove('off');
 }
 document.getElementById('bAddC').addEventListener('click',openChModal);
+document.getElementById('chEditDates').addEventListener('click',()=>{
+  const nom=document.getElementById('chSel').value;
+  if(!nom){toast('Sélectionne un chantier','err');return;}
+  const meta=(G.chantiersMeta||{})[nom]||{};
+  ctab('new');
+  document.getElementById('chNom').value=nom;
+  document.getElementById('chDeb').value=meta.deb||isoDate(wkDates()[0]);
+  document.getElementById('chFin').value=meta.fin||'';
+  document.getElementById('chDurN').value='';
+  document.getElementById('mChOk').textContent='Enregistrer les dates';
+});
 document.getElementById('mChNo').addEventListener('click',()=>document.getElementById('mCh').classList.add('off'));
 document.getElementById('mCh').addEventListener('click',e=>{if(e.target===e.currentTarget)e.currentTarget.classList.add('off');});
 document.getElementById('mChOk').addEventListener('click',()=>{
@@ -1513,6 +1525,19 @@ document.getElementById('mChOk').addEventListener('click',()=>{
   }
   if(fin<deb){toast('La fin doit être après le démarrage','err');return;}
   pushHist();
+  const existait=G.chantiers.includes(nom)||(G.chantierArchive||[]).includes(nom)||(G.chantiersDone||[]).includes(nom);
+  if(existait){
+    // Chantier déjà connu : on recale ses semaines sur les nouvelles dates
+    const dS=new Date(deb);dS.setHours(0,0,0,0);const dF=new Date(fin);dF.setHours(23,59,59,999);
+    const inRange=off=>{const dd=wkDates(off),a=new Date(dd[0]),b=new Date(dd[6]);a.setHours(0,0,0,0);b.setHours(23,59,59,999);return!(dF<a||dS>b);};
+    for(let o=-104;o<=104;o++){
+      const k=wkey(o),inR=inRange(o);
+      if(!inR&&G.shownChantiers&&G.shownChantiers[k]&&!hasBlksIn(nom,k))
+        G.shownChantiers[k]=G.shownChantiers[k].filter(x=>x!==nom);
+      if(inR&&G.hiddenChantiers&&G.hiddenChantiers[k])
+        G.hiddenChantiers[k]=G.hiddenChantiers[k].filter(x=>x!==nom);
+    }
+  }
   if(!G.chantiers.includes(nom))G.chantiers.push(nom);
   G.chantiersDone=(G.chantiersDone||[]).filter(x=>x!==nom);
   G.chantierArchive=(G.chantierArchive||[]).filter(x=>x!==nom);
@@ -1520,7 +1545,8 @@ document.getElementById('mChOk').addEventListener('click',()=>{
   G.chantiersMeta[nom]={...(G.chantiersMeta[nom]||{}),deb:isoDate(deb),fin:isoDate(fin)};
   const fmt=d=>d.toLocaleDateString('fr-FR',{day:'numeric',month:'short'});
   save();render();
-  toast(isChHidden(nom)?`"${nom}" prévu du ${fmt(deb)} au ${fmt(fin)}`:`"${nom}" ajouté (${fmt(deb)} → ${fmt(fin)})`,'ok');
+  if(existait)toast(`Dates de "${nom}" mises à jour : ${fmt(deb)} → ${fmt(fin)}`,'ok');
+  else toast(isChHidden(nom)?`"${nom}" prévu du ${fmt(deb)} au ${fmt(fin)}`:`"${nom}" ajouté (${fmt(deb)} → ${fmt(fin)})`,'ok');
   document.getElementById('mCh').classList.add('off');
 });
 
